@@ -339,7 +339,7 @@ const DEFAULT_SETTINGS = {
   nasAutoSyncWeekly: true,
   nasLastSyncTs: 0,
   nasSyncedPaths: {},
-  telegramBotToken: '9071996966:AAGtkb9f3Ss4oUagnZ4-9gtB2we7g4lDMPU',
+  telegramBotToken: '',
   telegramChatId: '',
   chatHistory: []
 };
@@ -1205,7 +1205,20 @@ class SermonVaultAIView extends ItemView {
     return 'sparkles';
   }
 
+  recordLastFocused() {
+    try {
+      const bf = this.plugin?.app?.plugins?.plugins?.['obsidian-bible-finder'];
+      if (bf) bf._lastFocusedBibleViewType = VIEW_TYPE_VAULT_AI;
+    } catch (e) {}
+  }
+
   async onOpen() {
+    this.recordLastFocused();
+    if (!this._focusTrackingBound) {
+      this._focusTrackingBound = true;
+      this.contentEl.addEventListener('click', () => this.recordLastFocused());
+      this.contentEl.addEventListener('focusin', () => this.recordLastFocused());
+    }
     this.renderView();
   }
 
@@ -1450,11 +1463,27 @@ class SermonVaultAIView extends ItemView {
     const allKeys = this.plugin.getAvailableApiKeys();
     const totalKeys = allKeys.length;
     const exhaustedSet = new Set(stats.exhaustedKeys || []);
+    let backendReqs = 0;
+    try {
+      if (typeof require === 'function') {
+        const fs = require('fs');
+        const sharedPath = 'C:/Users/D-kanghyodgeun/Documents/KHG_build/data_v2/gemini_quota_status.json';
+        if (fs.existsSync(sharedPath)) {
+          const shared = JSON.parse(fs.readFileSync(sharedPath, 'utf8'));
+          if (shared && shared.dayId === stats.dayId) {
+            backendReqs = Number(shared.requestsToday) || 0;
+            const curModel = this.plugin.settings.geminiModel || 'gemini-3.5-flash';
+            const modelEx = shared.exhaustedKeysByModel?.[curModel] || shared.allModelsExhaustedKeys || [];
+            for (const k of modelEx) exhaustedSet.add(k);
+          }
+        }
+      }
+    } catch (_) {}
     const activeKeysCount = allKeys.filter((k) => !exhaustedSet.has(k)).length;
 
     const perKeyLimit = Math.max(10, Number(this.plugin.settings.dailyQuotaPerKey) || 25);
     const totalDailyCapacity = Math.max(1, totalKeys * perKeyLimit);
-    const usedReqs = stats.requestsToday || 0;
+    const usedReqs = (stats.requestsToday || 0) + backendReqs;
 
     const keyRatio = totalKeys > 0 ? activeKeysCount / totalKeys : 0;
     const reqRemainRatio = Math.max(0, (totalDailyCapacity - usedReqs) / totalDailyCapacity);
@@ -2035,7 +2064,11 @@ class SermonVaultAIPlugin extends Plugin {
       await leaf.setViewState({ type: VIEW_TYPE_VAULT_AI, active: true });
     }
     workspace.revealLeaf(leaf);
-    return leaf.view instanceof SermonVaultAIView ? leaf.view : null;
+    if (leaf.view instanceof SermonVaultAIView) {
+      leaf.view.recordLastFocused();
+      return leaf.view;
+    }
+    return null;
   }
 
   getAvailableApiKeys() {
