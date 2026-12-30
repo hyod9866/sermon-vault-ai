@@ -319,6 +319,8 @@ const DEFAULT_SETTINGS = {
   nasNtFolder: '04 신약',
   nasStudyFolder: '02 성경 연구',
   nasIncludeBookNum: true,
+  nasMirrorFolders: false,
+  nasMirrorRootFolder: '',
   maxSearchResults: 8,
   maxCharsPerNote: 2800,
   temperature: 0.3,
@@ -810,14 +812,26 @@ function findFirstBibleRefInManuscript(rawBaseTitle, extractedText, courseMeta) 
   return null;
 }
 
-function buildTargetNasMdPlacement(nasFileName, courseMeta, extractedText, mtimeSec, cfg) {
+function buildTargetNasMdPlacement(nasFileName, courseMeta, extractedText, mtimeSec, cfg, nasDirName) {
   const cleanRoot = (v, defVal) => String(v || defVal).trim().replace(/\\/g, '/').replace(/^\/+|\/+$/g, '') || defVal;
+  const rawBase = nasFileName.replace(/\.(?:hwp|hwpx|docx|doc)$/i, '').trim();
+
+  // NAS 원본 폴더 구조 그대로 저장 옵션 (NAS 폴더명 우선)
+  if (cfg && cfg.nasMirrorFolders && nasDirName) {
+    const mirrorPrefix = String(cfg.nasMirrorRootFolder || '').trim().replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+    const safeDir = String(nasDirName).replace(/[\\/:*?"<>|]+/g, '_').trim();
+    const safeFile = rawBase.replace(/[\\/:*?"<>|]+/g, '_').replace(/\s+/g, ' ').trim() + '.md';
+    return {
+      folder: mirrorPrefix ? `${mirrorPrefix}/${safeDir}` : safeDir,
+      fileName: safeFile
+    };
+  }
+
   const otRoot = cleanRoot(cfg && cfg.nasOtFolder, '03 구약');
   const ntRoot = cleanRoot(cfg && cfg.nasNtFolder, '04 신약');
   const studyRoot = cleanRoot(cfg && cfg.nasStudyFolder, '02 성경 연구');
   const includeBookNum = !cfg || cfg.nasIncludeBookNum !== false;
 
-  const rawBase = nasFileName.replace(/\.(?:hwp|hwpx|docx|doc)$/i, '').trim();
   const instrTag = courseMeta.instructor ? `${courseMeta.instructor}p` : '';
   const dateTag = formatKstDateDot(mtimeSec);
   const ct = String(courseMeta.courseTitle || '');
@@ -3025,7 +3039,7 @@ class SermonVaultAIPlugin extends Plugin {
             continue;
           }
 
-          const placement = buildTargetNasMdPlacement(f.name, courseMeta, extractedText, mtime, this.settings);
+          const placement = buildTargetNasMdPlacement(f.name, courseMeta, extractedText, mtime, this.settings, dir.name);
           const mdContent = formatNasSeminaryMarkdown(extractedText, f.name, courseMeta);
           await this.ensureVaultFolderPath(placement.folder);
           const targetRelPath = `${placement.folder}/${placement.fileName}`;
@@ -3315,6 +3329,29 @@ class SermonVaultAISettingTab extends PluginSettingTab {
           this.plugin.settings.nasIncludeBookNum = val;
           await this.plugin.saveSettings();
         })
+      );
+
+    new Setting(containerEl)
+      .setName('NAS 폴더명 우선 (원본 폴더 구조 그대로 받기)')
+      .setDesc('켜면 구약/신약 자동 재분류 대신 NAS에 있는 폴더 이름(예: 01. 창세기_박경수) 그대로 .md 파일로 저장합니다. 저장 후에는 자유롭게 수정·이동할 수 있습니다.')
+      .addToggle((toggle) =>
+        toggle.setValue(Boolean(this.plugin.settings.nasMirrorFolders)).onChange(async (val) => {
+          this.plugin.settings.nasMirrorFolders = val;
+          await this.plugin.saveSettings();
+        })
+      );
+
+    new Setting(containerEl)
+      .setName('NAS 원본 폴더 저장 기준 경로 (선택)')
+      .setDesc('위 옵션을 켰을 때 NAS 폴더들을 담을 상위 폴더 (비워두면 볼트 최상위에 바로 저장됩니다. 예: 신학원 원고)')
+      .addText((text) =>
+        text
+          .setPlaceholder('비워두면 볼트 최상위 (예: 신학원 원고)')
+          .setValue(this.plugin.settings.nasMirrorRootFolder || '')
+          .onChange(async (val) => {
+            this.plugin.settings.nasMirrorRootFolder = val.trim();
+            await this.plugin.saveSettings();
+          })
       );
 
     new Setting(containerEl)
