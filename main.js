@@ -302,6 +302,9 @@ function stripHtmlTags(html) {
 
 const DEFAULT_SETTINGS = {
   geminiApiKeys: '',
+  aiProvider: 'auto', // 'auto' | 'gemini' | 'openai' | 'claude'
+  openaiBaseUrl: '',
+  openaiModel: '',
   useSharedVaultKeys: true,
   geminiModel: 'gemini-3.5-flash',
   fallbackModels: 'gemini-3-flash-preview, gemini-2.5-flash, gemini-2.5-flash-lite',
@@ -2509,11 +2512,102 @@ class SermonVaultAIPlugin extends Plugin {
 
     const exhaustedSet = new Set(this.settings.quotaStats.exhaustedKeys || []);
     let lastError = '';
+    const sharedMm = this.settings.useSharedVaultKeys ? (this.app?.plugins?.plugins?.['sermon-mindmap']?.settings || {}) : {};
+    const sharedRef = this.settings.useSharedVaultKeys ? (this.app?.plugins?.plugins?.['sermon-md-refiner']?.settings || {}) : {};
+    const effectiveBase = String(this.settings.openaiBaseUrl || sharedMm.openaiBaseUrl || sharedRef.openaiBaseUrl || 'https://api.openai.com/v1').trim().replace(/\/+$/, '');
+    const effectiveCustomModel = String(this.settings.openaiModel || sharedMm.openaiModel || sharedRef.openaiModel || '').trim();
+    const prefProvider = String(this.settings.aiProvider || 'auto').trim().toLowerCase();
+    const detectProvider = (key) => {
+      if (prefProvider === 'gemini' || prefProvider === 'openai' || prefProvider === 'claude') return prefProvider;
+      const k = String(key || '').trim();
+      if (k.startsWith('sk-ant-')) return 'claude';
+      if (k.startsWith('sk-') || k.startsWith('gsk_') || this.settings.openaiBaseUrl) return 'openai';
+      if (sharedMm.aiProvider && sharedMm.aiProvider !== 'auto') return sharedMm.aiProvider;
+      if (sharedRef.aiProvider && sharedRef.aiProvider !== 'auto') return sharedRef.aiProvider;
+      return 'gemini';
+    };
+    const systemText = (!options.skipSystemPrompt && this.settings.systemPrompt && this.settings.systemPrompt.trim())
+      ? this.settings.systemPrompt.trim()
+      : '';
+    const flatMessages = (Array.isArray(contents) ? contents : []).map((c) => ({
+      role: c && c.role === 'model' ? 'assistant' : 'user',
+      content: (c && Array.isArray(c.parts) ? c.parts : []).map((p) => (p && p.text) || '').join('')
+    })).filter((m) => m.content);
+
+    for (let kTry = 0; kTry < keys.length; kTry++) {
+      const keyIdx = (this.keyCursor + kTry) % keys.length;
+      const apiKey = keys[keyIdx];
+      const provider = detectProvider(apiKey);
+      if (provider === 'openai' || provider === 'claude') {
+        const model = provider === 'openai'
+          ? (effectiveCustomModel || 'gpt-4o-mini')
+          : (effectiveCustomModel || 'claude-sonnet-4-20250514');
+        const temp = options.temperature !== undefined ? options.temperature : Number(this.settings.temperature) || 0.3;
+        const maxTok = Math.min(provider === 'claude' ? 8192 : 16384, options.maxOutputTokens || 8192);
+        try {
+          const resp = provider === 'openai'
+            ? await requestUrl({
+                url: `${effectiveBase}/chat/completions`,
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
+                body: JSON.stringify({
+                  model,
+                  temperature: temp,
+                  max_tokens: maxTok,
+                  messages: systemText ? [{ role: 'system', content: systemText }, ...flatMessages] : flatMessages
+                }),
+                throw: false
+              })
+            : await requestUrl({
+                url: 'https://api.anthropic.com/v1/messages',
+                method: 'POST',
+                headers: {
+                  'Content-Type': 'application/json',
+                  'x-api-key': apiKey,
+                  'anthropic-version': '2023-06-01',
+                  'anthropic-dangerous-direct-browser-access': 'true'
+                },
+                body: JSON.stringify({
+                  model,
+                  temperature: temp,
+                  max_tokens: maxTok,
+                  ...(systemText ? { system: systemText } : {}),
+                  messages: flatMessages
+                }),
+                throw: false
+              });
+          if (resp.status === 200 && resp.json) {
+            const text = provider === 'openai'
+              ? String(resp.json?.choices?.[0]?.message?.content || '').trim()
+              : (resp.json?.content || []).map((c) => c.text || '').join('').trim();
+            if (text) {
+              this.keyCursor = (keyIdx + 1) % keys.length;
+              const u = resp.json.usage || {};
+              const pTok = Number(u.prompt_tokens || u.input_tokens) || Math.round(JSON.stringify(contents).length / 3);
+              const cTok = Number(u.completion_tokens || u.output_tokens) || Math.round(text.length / 2.5);
+              this.settings.quotaStats.requestsToday = (this.settings.quotaStats.requestsToday || 0) + 1;
+              this.settings.quotaStats.promptTokensToday = (this.settings.quotaStats.promptTokensToday || 0) + pTok;
+              this.settings.quotaStats.outputTokensToday = (this.settings.quotaStats.outputTokensToday || 0) + cTok;
+              if (!options.skipSystemPrompt) {
+                this.settings.quotaStats.lastPromptTokens = pTok;
+                this.settings.quotaStats.lastOutputTokens = cTok;
+              }
+              return { text, model, tokenInfo: { prompt: pTok, output: cTok, total: pTok + cTok } };
+            }
+          }
+          lastError = resp.json?.error?.message || resp.text || `HTTP ${resp.status}`;
+        } catch (err) {
+          lastError = err && err.message ? err.message : String(err);
+        }
+        continue;
+      }
+    }
 
     for (const model of models) {
       for (let kTry = 0; kTry < keys.length; kTry++) {
         const keyIdx = (this.keyCursor + kTry) % keys.length;
         const apiKey = keys[keyIdx];
+        if (detectProvider(apiKey) !== 'gemini') continue;
         const isStandardKey = apiKey.startsWith('AIza');
 
         const baseUrl = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
@@ -2964,11 +3058,27 @@ class SermonVaultAISettingTab extends PluginSettingTab {
       );
 
     new Setting(containerEl)
-      .setName('Gemini API 키 목록 (다중 키 자동 로테이션 지원)')
-      .setDesc('한 줄에 하나씩(또는 쉼표로 구분하여) 여러 개의 Gemini API 키를 등록하면 할당량 소진 시 자동으로 다음 키로 넘어갑니다.')
+      .setName('AI 제공자')
+      .setDesc('자동 감지를 선택하면 키 앞자리(AIza→Gemini, sk-ant-→Claude, sk-→ChatGPT)로 자동 판별합니다.')
+      .addDropdown((dd) =>
+        dd
+          .addOption('auto', '자동 감지 (권장)')
+          .addOption('gemini', 'Google Gemini')
+          .addOption('openai', 'OpenAI (ChatGPT / 호환 API)')
+          .addOption('claude', 'Anthropic (Claude)')
+          .setValue(this.plugin.settings.aiProvider || 'auto')
+          .onChange(async (val) => {
+            this.plugin.settings.aiProvider = val;
+            await this.plugin.saveSettings();
+          })
+      );
+
+    new Setting(containerEl)
+      .setName('AI API 키 목록 (Gemini / ChatGPT / Claude 지원)')
+      .setDesc('한 줄에 하나씩(또는 쉼표로 구분하여) Gemini(AIza...), ChatGPT(sk-...), Claude(sk-ant-...) 키를 입력합니다.')
       .addTextArea((text) => {
         text
-          .setPlaceholder('AIzaSy...\nAQ.Ab8RN6...')
+          .setPlaceholder('AIzaSy...\nsk-...\nsk-ant-...')
           .setValue(this.plugin.settings.geminiApiKeys)
           .onChange(async (val) => {
             this.plugin.settings.geminiApiKeys = val;
@@ -2978,6 +3088,28 @@ class SermonVaultAISettingTab extends PluginSettingTab {
         text.inputEl.style.width = '100%';
         text.inputEl.style.fontFamily = 'monospace';
       });
+
+    new Setting(containerEl)
+      .setName('OpenAI 호환 서버 주소 / 모델 (선택)')
+      .setDesc('기본 ChatGPT 사용 시 비워두세요. OpenRouter·로컬(Ollama) 등 사용 시 입력합니다.')
+      .addText((t) =>
+        t
+          .setPlaceholder('https://api.openai.com/v1')
+          .setValue(this.plugin.settings.openaiBaseUrl || '')
+          .onChange(async (val) => {
+            this.plugin.settings.openaiBaseUrl = val.trim();
+            await this.plugin.saveSettings();
+          })
+      )
+      .addText((t) =>
+        t
+          .setPlaceholder('gpt-4o-mini / claude-sonnet-4-20250514')
+          .setValue(this.plugin.settings.openaiModel || '')
+          .onChange(async (val) => {
+            this.plugin.settings.openaiModel = val.trim();
+            await this.plugin.saveSettings();
+          })
+      );
 
     new Setting(containerEl)
       .setName('볼트 내 기존 플러그인(설교 마인드맵 등)의 Gemini API 키 함께 사용')
