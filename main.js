@@ -313,6 +313,12 @@ const DEFAULT_SETTINGS = {
   searchFolderScope: '',
   includeStrong: false,
   includeCommentary: false,
+  includeMySermon: false,
+  mySermonFolder: '01 내 설교',
+  nasOtFolder: '03 구약',
+  nasNtFolder: '04 신약',
+  nasStudyFolder: '02 성경 연구',
+  nasIncludeBookNum: true,
   maxSearchResults: 8,
   maxCharsPerNote: 2800,
   temperature: 0.3,
@@ -804,36 +810,42 @@ function findFirstBibleRefInManuscript(rawBaseTitle, extractedText, courseMeta) 
   return null;
 }
 
-function buildTargetNasMdPlacement(nasFileName, courseMeta, extractedText, mtimeSec) {
+function buildTargetNasMdPlacement(nasFileName, courseMeta, extractedText, mtimeSec, cfg) {
+  const cleanRoot = (v, defVal) => String(v || defVal).trim().replace(/\\/g, '/').replace(/^\/+|\/+$/g, '') || defVal;
+  const otRoot = cleanRoot(cfg && cfg.nasOtFolder, '03 구약');
+  const ntRoot = cleanRoot(cfg && cfg.nasNtFolder, '04 신약');
+  const studyRoot = cleanRoot(cfg && cfg.nasStudyFolder, '02 성경 연구');
+  const includeBookNum = !cfg || cfg.nasIncludeBookNum !== false;
+
   const rawBase = nasFileName.replace(/\.(?:hwp|hwpx|docx|doc)$/i, '').trim();
   const instrTag = courseMeta.instructor ? `${courseMeta.instructor}p` : '';
   const dateTag = formatKstDateDot(mtimeSec);
   const ct = String(courseMeta.courseTitle || '');
 
-  // 1. Check special thematic folders under "02 성경 연구"
+  // 1. Check special thematic folders under studyRoot
   if (ct.includes('성경 해석의 원칙') || rawBase.includes('성경 해석의 원칙')) {
     const parts = ['ths', instrTag, rawBase, dateTag].filter(Boolean);
     const fileName = parts.join(' ').replace(/[\\/:*?"<>|]+/g, '_').replace(/\s+/g, ' ').trim() + '.md';
-    return { folder: '02 성경 연구/01 주제/성경 해석의 원칙 - 신용철P', fileName };
+    return { folder: `${studyRoot}/01 주제/성경 해석의 원칙 - 신용철P`, fileName };
   }
   if (ct.includes('교사 교육') || rawBase.includes('교사 교육')) {
     const parts = ['ths', instrTag, rawBase, dateTag].filter(Boolean);
     const fileName = parts.join(' ').replace(/[\\/:*?"<>|]+/g, '_').replace(/\s+/g, ' ').trim() + '.md';
-    return { folder: '02 성경 연구/01 주제/교사 교육 - 오세일p', fileName };
+    return { folder: `${studyRoot}/01 주제/교사 교육 - 오세일p`, fileName };
   }
   if (ct.includes('바른 구원관') || rawBase.includes('바른 구원관')) {
     const parts = ['ths', instrTag, rawBase, dateTag].filter(Boolean);
     const fileName = parts.join(' ').replace(/[\\/:*?"<>|]+/g, '_').replace(/\s+/g, ' ').trim() + '.md';
-    return { folder: '02 성경 연구/01 주제/바른 구원관(서도석P)', fileName };
+    return { folder: `${studyRoot}/01 주제/바른 구원관(서도석P)`, fileName };
   }
   if (ct.includes('그리스도인의 4단계 훈련')) {
     const parts = ['ths', instrTag, rawBase, dateTag].filter(Boolean);
     const fileName = parts.join(' ').replace(/[\\/:*?"<>|]+/g, '_').replace(/\s+/g, ' ').trim() + '.md';
-    return { folder: '02 성경 연구/01 주제/그리스도인의 4단계 훈련 - 서도석P', fileName };
+    return { folder: `${studyRoot}/01 주제/그리스도인의 4단계 훈련 - 서도석P`, fileName };
   }
   if (ct.includes('성경지명') || rawBase.includes('성경지명과 사건')) {
     const fileName = rawBase.replace(/[\\/:*?"<>|]+/g, '_').replace(/\s+/g, ' ').trim() + '.md';
-    return { folder: '02 성경 연구/03 지역', fileName };
+    return { folder: `${studyRoot}/03 지역`, fileName };
   }
 
   // 2. Find the first Bible reference in the manuscript
@@ -856,29 +868,31 @@ function buildTargetNasMdPlacement(nasFileName, courseMeta, extractedText, mtime
     fileName = parts.join(' ').replace(/[\\/:*?"<>|]+/g, '_').replace(/\s+/g, ' ').trim() + '.md';
   }
 
-  // 3. Determine target folder in 03 구약, 04 신약, or 02 성경 연구
+  // 3. Determine target folder in OT, NT, or studyRoot
   if (ct.includes('성경의 탐구')) {
-    return { folder: '02 성경 연구/01 주제/성경의 탐구 - 서도석P', fileName };
+    return { folder: `${studyRoot}/01 주제/성경의 탐구 - 서도석P`, fileName };
   }
   if (ct.includes('주제별 성경연구')) {
-    return { folder: '02 성경 연구/01 주제/주제별 성경연구_변인교', fileName };
+    return { folder: `${studyRoot}/01 주제/주제별 성경연구_변인교`, fileName };
   }
   if (ct.includes('성경인물') || ct.includes('인물연구')) {
-    return { folder: '02 성경 연구/02 인물', fileName };
+    return { folder: `${studyRoot}/02 인물`, fileName };
   }
 
   const targetBook = firstRef || courseMeta.bookInfo;
   if (targetBook && targetBook.no >= 1 && targetBook.no <= 39) {
-    return { folder: `03 구약/${targetBook.num} ${targetBook.full}`, fileName };
+    const sub = includeBookNum ? `${targetBook.num} ${targetBook.full}` : targetBook.full;
+    return { folder: `${otRoot}/${sub}`, fileName };
   }
   if (targetBook && targetBook.no >= 40 && targetBook.no <= 66) {
-    return { folder: `04 신약/${targetBook.num} ${targetBook.full}`, fileName };
+    const sub = includeBookNum ? `${targetBook.num} ${targetBook.full}` : targetBook.full;
+    return { folder: `${ntRoot}/${sub}`, fileName };
   }
 
   if (ct.includes('조직신학')) {
-    return { folder: '02 성경 연구/01 주제/성경을 중심으로 한 조직신학_홍정현P', fileName };
+    return { folder: `${studyRoot}/01 주제/성경을 중심으로 한 조직신학_홍정현P`, fileName };
   }
-  return { folder: '02 성경 연구/01 주제', fileName };
+  return { folder: `${studyRoot}/01 주제`, fileName };
 }
 
 function formatNasSeminaryMarkdown(rawText, nasFileName, courseMeta) {
@@ -1316,6 +1330,20 @@ class SermonVaultAIView extends ItemView {
       new Notice('새 대화가 시작되었습니다.');
     });
 
+    const settingsBtn = headerActions.createEl('button', {
+      cls: 'svai-icon-btn',
+      attr: { title: 'Sermon Vault AI 설정 열기 (AI 키 · 폴더 지정)', 'aria-label': 'AI 설정' }
+    });
+    setIcon(settingsBtn, 'settings');
+    settingsBtn.addEventListener('click', () => {
+      try {
+        this.app.setting.open();
+        this.app.setting.openTabById(this.plugin.manifest.id);
+      } catch (e) {
+        new Notice('옵시디언 설정 → 커뮤니티 플러그인 → Sermon Vault AI에서 열어 주세요.');
+      }
+    });
+
     // 2. Context Bar: Folder Scope + [☑ 스트롱] [☑ 주석] Checkboxes + Font Stepper
     const contextBar = container.createDiv({ cls: 'svai-context-bar' });
     const topCtrlRow = contextBar.createDiv({ cls: 'svai-top-ctrl-row' });
@@ -1360,6 +1388,19 @@ class SermonVaultAIView extends ItemView {
     commCb.addEventListener('change', async () => {
       this.plugin.settings.includeCommentary = commCb.checked;
       commLabel.toggleClass('is-checked', commCb.checked);
+      await this.plugin.saveSettings();
+    });
+
+    const mySermonLabel = checkGroup.createEl('label', {
+      cls: `svai-check-pill ${this.plugin.settings.includeMySermon ? 'is-checked' : ''}`,
+      attr: { title: '체크 시 내 설교 폴더도 함께 검색합니다. (기본값: 제외)' }
+    });
+    const mySermonCb = mySermonLabel.createEl('input', { type: 'checkbox' });
+    mySermonCb.checked = Boolean(this.plugin.settings.includeMySermon);
+    mySermonLabel.createSpan({ text: '내 설교' });
+    mySermonCb.addEventListener('change', async () => {
+      this.plugin.settings.includeMySermon = mySermonCb.checked;
+      mySermonLabel.toggleClass('is-checked', mySermonCb.checked);
       await this.plugin.saveSettings();
     });
 
@@ -2101,10 +2142,14 @@ class SermonVaultAIPlugin extends Plugin {
     return Array.from(new Set(rawList));
   }
 
-  getExcludedFolderPrefixes(allowCommentary = false) {
+  getExcludedFolderPrefixes(allowCommentary = false, folderScope = '') {
     const list = SYSTEM_EXCLUDED_FOLDERS.map((s) => (s.endsWith('/') ? s : s + '/'));
     if (!allowCommentary && !this.settings.includeCommentary) {
       list.push(COMMENTARY_FOLDER_PREFIX + '/');
+    }
+    const mySermonRoot = String(this.settings.mySermonFolder || '01 내 설교').trim().replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+    if (!allowCommentary && mySermonRoot && !this.settings.includeMySermon && folderScope !== mySermonRoot) {
+      list.push(mySermonRoot + '/');
     }
     return list;
   }
@@ -2297,7 +2342,7 @@ class SermonVaultAIPlugin extends Plugin {
 
   async searchVaultNotes(queryText, folderScope = '', preParsed = null) {
     const parsed = preParsed || parseSearchQuery(queryText);
-    const excludedPrefixes = this.getExcludedFolderPrefixes(false);
+    const excludedPrefixes = this.getExcludedFolderPrefixes(false, folderScope);
     const maxResults = Math.max(2, Math.min(15, Number(this.settings.maxSearchResults) || 8));
     const maxChars = Math.max(800, Math.min(8000, Number(this.settings.maxCharsPerNote) || 2800));
 
@@ -2980,7 +3025,7 @@ class SermonVaultAIPlugin extends Plugin {
             continue;
           }
 
-          const placement = buildTargetNasMdPlacement(f.name, courseMeta, extractedText, mtime);
+          const placement = buildTargetNasMdPlacement(f.name, courseMeta, extractedText, mtime, this.settings);
           const mdContent = formatNasSeminaryMarkdown(extractedText, f.name, courseMeta);
           await this.ensureVaultFolderPath(placement.folder);
           const targetRelPath = `${placement.folder}/${placement.fileName}`;
@@ -3208,7 +3253,69 @@ class SermonVaultAISettingTab extends PluginSettingTab {
         text.inputEl.style.width = '100%';
       });
 
-    containerEl.createEl('h3', { text: '📥 Synology NAS 신학원 원고 자동 동기화 (03 구약 / 04 신약 / 02 성경 연구 자동 배치)' });
+    new Setting(containerEl)
+      .setName('내 설교 폴더 경로')
+      .setDesc('검색 화면에서 [내 설교] 체크박스가 꺼져 있을 때 제외할 내 설교 폴더 경로입니다. (기본값: 01 내 설교)')
+      .addText((text) =>
+        text
+          .setPlaceholder('01 내 설교')
+          .setValue(this.plugin.settings.mySermonFolder || '01 내 설교')
+          .onChange(async (val) => {
+            this.plugin.settings.mySermonFolder = val.trim() || '01 내 설교';
+            await this.plugin.saveSettings();
+          })
+      );
+
+    containerEl.createEl('h3', { text: '📥 Synology NAS 신학원 원고 자동 동기화' });
+
+    new Setting(containerEl)
+      .setName('구약 배치 기준 폴더')
+      .setDesc('구약 원고가 자동으로 들어갈 최상위 폴더 (기본값: 03 구약)')
+      .addText((text) =>
+        text
+          .setPlaceholder('03 구약')
+          .setValue(this.plugin.settings.nasOtFolder || '03 구약')
+          .onChange(async (val) => {
+            this.plugin.settings.nasOtFolder = val.trim() || '03 구약';
+            await this.plugin.saveSettings();
+          })
+      );
+
+    new Setting(containerEl)
+      .setName('신약 배치 기준 폴더')
+      .setDesc('신약 원고가 자동으로 들어갈 최상위 폴더 (기본값: 04 신약)')
+      .addText((text) =>
+        text
+          .setPlaceholder('04 신약')
+          .setValue(this.plugin.settings.nasNtFolder || '04 신약')
+          .onChange(async (val) => {
+            this.plugin.settings.nasNtFolder = val.trim() || '04 신약';
+            await this.plugin.saveSettings();
+          })
+      );
+
+    new Setting(containerEl)
+      .setName('주제·인물 연구 배치 기준 폴더')
+      .setDesc('주제별 연구·성경인물·조직신학 원고가 들어갈 폴더 (기본값: 02 성경 연구)')
+      .addText((text) =>
+        text
+          .setPlaceholder('02 성경 연구')
+          .setValue(this.plugin.settings.nasStudyFolder || '02 성경 연구')
+          .onChange(async (val) => {
+            this.plugin.settings.nasStudyFolder = val.trim() || '02 성경 연구';
+            await this.plugin.saveSettings();
+          })
+      );
+
+    new Setting(containerEl)
+      .setName('각 권 폴더 이름 앞에 번호(01, 02...) 붙이기')
+      .setDesc('켜면 [01 창세기], 끄면 [창세기] 폴더에 배치됩니다.')
+      .addToggle((toggle) =>
+        toggle.setValue(this.plugin.settings.nasIncludeBookNum !== false).onChange(async (val) => {
+          this.plugin.settings.nasIncludeBookNum = val;
+          await this.plugin.saveSettings();
+        })
+      );
 
     new Setting(containerEl)
       .setName('NAS 서버 주소 (DSM URL)')
